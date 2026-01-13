@@ -46,6 +46,9 @@ def _is_cuda():
     has_cuda = torch.version.cuda is not None
     return has_cuda
 
+def _is_xpu():
+    has_xpu = torch.version.xpu is not None
+    return has_xpu
 
 def _is_musa():
     try:
@@ -76,6 +79,8 @@ def get_device(local_rank: int) -> torch.device:
         return torch.device("mps")
     elif _is_npu():
         return torch.device("npu", local_rank)
+    elif _is_xpu():
+        return torch.device("xpu", local_rank)
     else:
         return torch.device("cpu")
 
@@ -89,6 +94,8 @@ def get_device_name() -> str:
         return "mps"
     elif _is_npu():
         return "npu"
+    elif _is_xpu():
+        return "xpu"
     else:
         return "cpu"
 
@@ -115,7 +122,7 @@ def get_torch_distributed_backend() -> str:
         return "nccl"
     elif _is_musa():
         return "mccl"
-    elif _is_mps():
+    elif _is_mps() or _is_xpu():
         return "gloo"
     elif _is_npu():
         return "hccl"

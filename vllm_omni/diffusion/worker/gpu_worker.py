@@ -61,8 +61,8 @@ class GPUWorker:
         os.environ["RANK"] = str(rank)
         os.environ["WORLD_SIZE"] = str(world_size)
 
-        self.device = torch.device(f"cuda:{rank}")
-        torch.cuda.set_device(self.device)
+        self.device = torch.device(f"xpu:{rank}")
+        torch.xpu.set_device(self.device)
 
         # hack
         vllm_config = VllmConfig()
@@ -166,7 +166,7 @@ class GPUWorker:
         """
         from vllm.device_allocator.cumem import CuMemAllocator
 
-        free_bytes_before_sleep = torch.cuda.mem_get_info()[0]
+        free_bytes_before_sleep = torch.xpu.mem_get_info()[0]
 
         # Save the buffers before level 2 sleep
         if level == 2:
@@ -175,7 +175,7 @@ class GPUWorker:
 
         allocator = CuMemAllocator.get_instance()
         allocator.sleep(offload_tags=("weights",) if level == 1 else tuple())
-        free_bytes_after_sleep, total = torch.cuda.mem_get_info()
+        free_bytes_after_sleep, total = torch.xpu.mem_get_info()
         freed_bytes = free_bytes_after_sleep - free_bytes_before_sleep
         used_bytes = total - free_bytes_after_sleep
         assert freed_bytes >= 0, "Memory usage increased after sleeping."

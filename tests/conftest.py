@@ -18,7 +18,7 @@ def clean_gpu_memory_between_tests():
 
     from tests.utils import wait_for_gpu_memory_to_clear
 
-    num_gpus = torch.cuda.device_count()
+    num_gpus = torch.xpu.device_count()
     if num_gpus > 0:
         try:
             wait_for_gpu_memory_to_clear(
@@ -31,6 +31,6 @@ def clean_gpu_memory_between_tests():
     yield
 
     # Clean up GPU memory after the test
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    if torch.xpu.is_available():
+        torch.xpu.empty_cache()
         gc.collect()
