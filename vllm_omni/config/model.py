@@ -10,11 +10,11 @@ from vllm.attention.backends.registry import AttentionBackendEnum
 from vllm.config import ModelConfig, config
 from vllm.config.model import (
     _RUNNER_CONVERTS,
-    _RUNNER_TASKS,
+    # _RUNNER_TASKS,
     ConvertOption,
     ConvertType,
     RunnerOption,
-    TaskOption,
+    # TaskOption,
     _get_and_verify_dtype,
     get_served_model_name,
 )
@@ -29,10 +29,10 @@ from vllm.transformers_utils.config import (
     get_pooling_config,
 )
 from vllm.transformers_utils.gguf_utils import (
+    is_gguf,
     maybe_patch_hf_config_from_gguf,
 )
 from vllm.transformers_utils.utils import (
-    is_gguf,
     maybe_model_redirect,
 )
 

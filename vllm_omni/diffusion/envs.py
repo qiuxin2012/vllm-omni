@@ -122,8 +122,10 @@ def get_torch_distributed_backend() -> str:
         return "nccl"
     elif _is_musa():
         return "mccl"
-    elif _is_mps() or _is_xpu():
+    elif _is_mps():
         return "gloo"
+    elif _is_xpu():
+        return "xccl"
     elif _is_npu():
         return "hccl"
     else:
