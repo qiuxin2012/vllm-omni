@@ -90,21 +90,21 @@ class SequentialOffloader:
         """Before DiT forward: offload encoders, load DiT."""
         for enc in self.encoders:
             self._to_cpu(enc)
-        self._to_gpu(module)
+        # self._to_gpu(module)
 
         current_omni_platform.synchronize()
 
-        logger.debug("Swapped: encoders -> CPU, DiT -> GPU")
+        logger.debug("Swapped: encoders -> CPU")
 
     def _encoder_pre_hook(self, module: nn.Module, args: tuple) -> None:
         """Before encoder forward: offload DiT, load encoder."""
-        for dit_mod in self.dits:
-            self._to_cpu(dit_mod)
+        # for dit_mod in self.dits:
+        #     self._to_cpu(dit_mod)
         self._to_gpu(module)
 
         current_omni_platform.synchronize()
 
-        logger.debug("Swapped: DiT -> CPU, encoder -> GPU")
+        logger.debug("Swapped: encoder -> GPU")
 
     def register(self) -> None:
         """Register forward pre-hooks on DiT and encoders."""
