@@ -4,12 +4,19 @@ import enum
 import json
 import logging
 import os
+import platform
 from multiprocessing import shared_memory as _shm
 from typing import Any
 
 from omegaconf import OmegaConf
 
 logger = logging.getLogger(__name__)
+
+# Windows-specific: Keep shared memory objects alive
+# On Windows, closing shared memory makes it inaccessible to other processes
+_shm_registry: dict[str, _shm.SharedMemory] = {}
+
+
 
 
 class OmniStageTaskType(enum.Enum):
@@ -144,7 +151,12 @@ def serialize_obj(obj: Any) -> bytes:
 def shm_write_bytes(payload: bytes, name: str | None = None) -> dict[str, Any]:
     """Write bytes into SharedMemory and return meta dict {name,size}.
 
-    Caller should close the segment; the receiver should unlink.
+    On Windows, the SharedMemory object must remain open in the writer process
+    until the reader accesses it. We keep it in _shm_registry to prevent it
+    from being closed/garbage collected.
+    
+    On Linux/Unix, we can close it immediately after writing since the kernel
+    maintains the shared memory segment independently.
     """
     try:
         shm = _shm.SharedMemory(create=True, size=len(payload), name=name)
@@ -164,19 +176,50 @@ def shm_write_bytes(payload: bytes, name: str | None = None) -> dict[str, Any]:
     mv[: len(payload)] = payload
     del mv
     meta = {"name": shm.name, "size": len(payload)}
-    try:
-        shm.close()
-    except Exception as e:
-        logger.debug("Failed to close shared memory: %s", e)
+    
+    # Windows-specific: Keep shared memory alive
+    # On Windows, closing the shared memory makes it inaccessible to other processes.
+    # We MUST keep the SharedMemory object alive (not closed) until the reader
+    # accesses it. Store it in the registry to prevent garbage collection.
+    if platform.system() == "Windows":
+        logger.debug(f"[Windows SHM] Keeping shared memory {shm.name} alive (not closing)")
+        _shm_registry[shm.name] = shm
+    else:
+        # On Linux/Unix, we can close it immediately - the kernel keeps it alive
+        try:
+            shm.close()
+        except Exception as e:
+            logger.debug("Failed to close shared memory: %s", e)
+    
     return meta
 
 
 def shm_read_bytes(meta: dict[str, Any]) -> bytes:
     """Read bytes from SharedMemory by meta {name,size} and cleanup."""
-    shm = _shm.SharedMemory(name=meta["name"])  # type: ignore[index]
+    shm_name = meta["name"]  # type: ignore[index]
+    shm_size = meta["size"]  # type: ignore[index]
+
+    # Windows-specific: Remove from registry if it exists
+    if platform.system() == "Windows" and shm_name in _shm_registry:
+        logger.debug(f"[Windows SHM] Using shared memory {shm_name} from registry")
+        shm = _shm_registry.pop(shm_name)
+    else:
+        # Try to open existing shared memory
+        try:
+            shm = _shm.SharedMemory(name=shm_name)
+        except FileNotFoundError:
+            # On Windows, if shared memory is not in registry and can't be opened,
+            # it means the writer process closed it before we could read it.
+            # This is a cross-process timing issue.
+            logger.error(f"[Windows SHM] Shared memory {shm_name} not found. "
+                        f"Writer may have closed it before reader could access it.")
+            raise
+
+    # Read data from shared memory buffer
     mv = memoryview(shm.buf)
-    data = bytes(mv[: meta["size"]])
+    data = bytes(mv[:shm_size])
     del mv
+    
     try:
         shm.close()
     except Exception:
@@ -185,6 +228,7 @@ def shm_read_bytes(meta: dict[str, Any]) -> bytes:
         shm.unlink()
     except Exception:
         pass
+    
     return data
 
 

@@ -73,7 +73,6 @@ class DiffusionWorker:
         rank = self.rank
 
         # Set environment variables for distributed initialization
-        os.environ["MASTER_ADDR"] = "localhost"
         os.environ["MASTER_PORT"] = str(self.od_config.master_port)
         os.environ["LOCAL_RANK"] = str(self.local_rank)
         os.environ["RANK"] = str(rank)

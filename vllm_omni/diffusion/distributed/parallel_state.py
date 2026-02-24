@@ -37,6 +37,10 @@ from vllm.logger import init_logger
 from vllm_omni.diffusion import envs
 from vllm_omni.platforms import current_omni_platform
 
+# Reuse dummy distributed support from vllm, for single GPU execution
+import sys
+from vllm.distributed.parallel_state import MockGroupCoordinator, MockWork
+
 from .group_coordinator import (
     GroupCoordinator,
     PipelineGroupCoordinator,
@@ -398,6 +402,39 @@ def init_distributed_environment(
         distributed_init_method,
         backend,
     )
+
+    # FIXME: double check whether this is for Windows only.
+    # Set local_rank if not provided
+    if local_rank == -1:
+        # local rank not set, this usually happens in single-node
+        # setting, where we can use rank as local rank
+        if distributed_init_method == "env://":
+            local_rank = envs.LOCAL_RANK
+        else:
+            local_rank = rank
+
+    global _WORLD
+
+    # Reuse vLLM's MockGroupCoordinator, bypass init_world_group for single-GPU scenarios
+    if (sys.platform == "win32" and
+        world_size == 1 and
+        rank == 0 and
+        current_omni_platform.is_xpu()):
+        
+        logger.info("Windows + Intel XPU single-device: Bypassing torch.distributed.init_process_group")
+        logger.info("Using MockGroupCoordinator from vLLM for single-GPU mode")
+
+        # Create a mock single-process GroupCoordinator (imported from vLLM)
+        if _WORLD is None:
+            _WORLD = MockGroupCoordinator(
+                rank=0,
+                world_size=1,
+                local_rank=local_rank,
+                device_type="xpu"
+            )
+
+        return  # Early return to skip normal distributed initialization
+
     if not torch.distributed.is_initialized():
         assert distributed_init_method is not None, (
             "distributed_init_method must be provided when initializing distributed environment"
@@ -421,7 +458,7 @@ def init_distributed_environment(
             local_rank = envs.LOCAL_RANK
         else:
             local_rank = rank
-    global _WORLD
+
     if _WORLD is None:
         ranks = list(range(torch.distributed.get_world_size()))
         _WORLD = init_world_group(ranks, local_rank, backend)
@@ -429,7 +466,6 @@ def init_distributed_environment(
         assert _WORLD.world_size == torch.distributed.get_world_size(), (
             "world group already initialized with a different world size"
         )
-
 
 def model_parallel_is_initialized():
     """Check if tensor and pipeline parallel groups are initialized."""
@@ -567,6 +603,51 @@ def initialize_model_parallel(
 ) -> None:
     if backend is None:
         backend = current_omni_platform.dist_backend
+
+    global _DP, _CFG, _PP, _SP
+
+    # Follow vLLM's pattern: bypass model parallel initialization for single-GPU
+    import sys
+
+    if (sys.platform == "win32" and
+        current_omni_platform.is_xpu() and
+        data_parallel_size == 1 and
+        cfg_parallel_size == 1 and
+        tensor_parallel_size == 1 and
+        pipeline_parallel_size == 1 and
+        (sequence_parallel_size is None or sequence_parallel_size == 1) and
+        ulysses_degree == 1 and
+        ring_degree == 1):
+
+        logger.info("Windows + Intel XPU single-GPU: Bypassing model parallel initialization")
+
+        if not model_parallel_is_initialized():
+            # Create MockGroupCoordinator for all parallel groups
+            mock_local_rank = getattr(get_world_group(), 'local_rank', 0)
+
+            _DP = MockGroupCoordinator(
+                rank=0, world_size=1, local_rank=mock_local_rank, device_type="xpu"
+            )
+            _CFG = MockGroupCoordinator(
+                rank=0, world_size=1, local_rank=mock_local_rank, device_type="xpu"
+            )
+            _PP = MockGroupCoordinator(
+                rank=0, world_size=1, local_rank=mock_local_rank, device_type="xpu"
+            )
+            _SP = MockGroupCoordinator(
+                rank=0, world_size=1, local_rank=mock_local_rank, device_type="xpu"
+            )
+
+            # Also set vLLM's _TP
+            if vllm_parallel_state._TP is None:
+                vllm_parallel_state._TP = MockGroupCoordinator(
+                    rank=0, world_size=1, local_rank=mock_local_rank, device_type="xpu"
+                )
+
+            logger.info("Windows + Intel XPU: Mock model parallel groups initialized")
+
+        return
+
     """
     Initialize model parallel groups.
 
@@ -652,7 +733,7 @@ def initialize_model_parallel(
         data_parallel_size,
         "tp-sp-pp-cfg-dp",
     )
-    global _DP
+
     assert _DP is None, "data parallel group is already initialized"
     _DP = init_model_parallel_group(
         group_ranks=rank_generator.get_ranks("dp"),
@@ -661,7 +742,6 @@ def initialize_model_parallel(
         parallel_mode="data",
     )
 
-    global _CFG
     assert _CFG is None, "classifier_free_guidance group is already initialized"
     _CFG = init_model_parallel_group(
         group_ranks=rank_generator.get_ranks("cfg"),
@@ -669,7 +749,7 @@ def initialize_model_parallel(
         backend=backend,
         parallel_mode="classifier_free_guidance",
     )
-    global _PP
+
     assert _PP is None, "pipeline model parallel group is already initialized"
     _PP = init_model_parallel_group(
         group_ranks=rank_generator.get_ranks("pp"),
@@ -678,7 +758,6 @@ def initialize_model_parallel(
         parallel_mode="pipeline",
     )
 
-    global _SP
     assert _SP is None, "sequence parallel group is already initialized"
     ulysses_pg, ring_pg = set_seq_parallel_pg(
         sp_ulysses_degree=ulysses_degree,

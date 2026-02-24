@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-import fcntl
 import os
 import time
 from collections import defaultdict
 from typing import Any
 
+from vllm_omni.utils.file_lock import FileLock
 from vllm_omni.entrypoints.stage_utils import shm_read_bytes, shm_write_bytes
 
 from ..utils.logging import get_connector_logger
@@ -56,10 +56,8 @@ class SharedMemoryConnector(OmniConnectorBase):
             if True:  # TODO: correct put & get logic
                 # Use Shared Memory
                 lock_file = f"/dev/shm/shm_{put_key}_lockfile.lock"
-                with open(lock_file, "w") as lockf:
-                    fcntl.flock(lockf, fcntl.LOCK_EX)
+                with FileLock(lock_file) as file_lock:
                     meta = shm_write_bytes(payload, name=put_key)
-                    fcntl.flock(lockf, fcntl.LOCK_UN)
 
                 # meta contains {'name': ..., 'size': ...}
                 metadata[put_key] = {"shm": meta, "size": size}
@@ -105,10 +103,8 @@ class SharedMemoryConnector(OmniConnectorBase):
 
         try:
             lock_file = f"/dev/shm/shm_{get_key}_lockfile.lock"
-            with open(lock_file) as lockf:
-                fcntl.flock(lockf, fcntl.LOCK_SH)
+            with FileLock(lock_file) as file_lock:
                 data_bytes = shm_read_bytes({"name": get_key, "size": shm.size})
-                fcntl.flock(lockf, fcntl.LOCK_UN)
             # Clean up the temporary file if it still exists.
             if os.path.exists(lock_file):
                 os.remove(lock_file)

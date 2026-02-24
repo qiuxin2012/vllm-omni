@@ -9,6 +9,9 @@ from typing import TYPE_CHECKING
 from vllm.utils.import_utils import resolve_obj_by_qualname
 from vllm.utils.torch_utils import supports_xccl
 
+import os
+import sys
+
 from vllm_omni.platforms.interface import OmniPlatform, OmniPlatformEnum
 from vllm_omni.plugins import (
     OMNI_PLATFORM_PLUGINS_GROUP,
@@ -84,15 +87,26 @@ def xpu_omni_platform_plugin() -> str | None:
     is_xpu = False
     logger.debug("Checking if XPU OmniPlatform is available.")
     try:
-        # installed IPEX if the machine has XPUs.
-        import intel_extension_for_pytorch  # noqa: F401
+
+        USE_NATIVE_PYTORCH_XPU = os.getenv('VLLM_USE_NATIVE_PYTORCH_XPU', '0') == '1'
         import torch
+
+        if USE_NATIVE_PYTORCH_XPU and hasattr(torch, 'xpu') and torch.xpu.is_available():
+            logger.info("Using native PyTorch XPU operations (PyTorch 2.10+)")
+        else:
+            # installed IPEX if the machine has XPUs.
+            import intel_extension_for_pytorch  # noqa: F401
 
         if supports_xccl():
             dist_backend = "xccl"
         else:
             dist_backend = "ccl"
-            import oneccl_bindings_for_pytorch  # noqa: F401
+
+            if sys.platform == "win32":
+                print("[platform__init__] on Windows, use gloo as dist_backend")
+                dist_backend = "gloo"
+            else:
+                import oneccl_bindings_for_pytorch  # noqa: F401
 
         if hasattr(torch, "xpu") and torch.xpu.is_available():
             is_xpu = True

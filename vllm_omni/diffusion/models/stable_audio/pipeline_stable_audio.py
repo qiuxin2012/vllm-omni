@@ -76,11 +76,13 @@ class StableAudioPipeline(nn.Module, SupportAudioOutput):
         od_config: OmniDiffusionConfig,
         prefix: str = "",
     ):
+        logger.debug(f"[pipeline_stable_audio], __init__ started, GPU memory: {torch.xpu.memory_allocated()/1024**3:.2f}GB")
         super().__init__()
         self.od_config = od_config
 
         self.device = get_local_device()
         dtype = getattr(od_config, "dtype", torch.float16)
+        logger.debug(f"[pipeline_stable_audio], __init__ selected device: {self.device}, GPU memory: {torch.xpu.memory_allocated()/1024**3:.2f}GB")
 
         model = od_config.model
         local_files_only = os.path.exists(model)
@@ -147,6 +149,8 @@ class StableAudioPipeline(nn.Module, SupportAudioOutput):
         self._guidance_scale = None
         self._num_timesteps = None
         self._current_timestep = None
+
+        logger.debug(f"[pipeline_stable_audio], __init__ ended, GPU memory: {torch.xpu.memory_allocated()/1024**3:.2f}GB")
 
     @property
     def guidance_scale(self):
@@ -384,6 +388,8 @@ class StableAudioPipeline(nn.Module, SupportAudioOutput):
         Returns:
             DiffusionOutput containing generated audio
         """
+        logger.debug(f"[pipeline_stable_audio], __forward__ started, GPU memory: {torch.xpu.memory_allocated()/1024**3:.2f}GB")
+
         # Extract from request
         # TODO: In online mode, sometimes it receives [{"negative_prompt": None}, {...}], so cannot use .get("...", "")
         # TODO: May be some data formatting operations on the API side. Hack for now.

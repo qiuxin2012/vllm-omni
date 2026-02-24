@@ -7,7 +7,7 @@ the original input processing utilities for cross-stage data wiring.
 """
 
 import asyncio
-import fcntl
+from vllm_omni.utils.file_lock import FileLock
 import importlib
 import multiprocessing as mp
 import os
@@ -617,59 +617,57 @@ def _stage_worker(
             num_devices_to_lock,
             devices_to_lock,
         )
-
-        # Acquire exclusive locks for all devices using fcntl.flock
-        # Locks are automatically released when process dies
+       
+        # Acquire exclusive locks for all devices using cross-platform FileLock
+        # Locks are automatically released when process dies or explicitly released
         wait_start = _time.time()
-        acquired_lock_fds = []  # Store file descriptors to keep locks alive
+        acquired_locks = []  # Store FileLock objects to keep locks alive
 
         for device_id in devices_to_lock:
-            lock_file = f"/tmp/vllm_omni_device_{device_id}_init.lock"
-            lock_acquired = False
-
-            while not lock_acquired:
-                try:
-                    # Open or create the lock file
-                    lock_fd = _os.open(lock_file, _os.O_CREAT | _os.O_RDWR, 0o644)
-
-                    # Try to acquire exclusive lock (non-blocking first)
+            # Use platform-agnostic temp directory
+            import tempfile
+            lock_dir = tempfile.gettempdir()
+            lock_file = _os.path.join(lock_dir, f"vllm_omni_device_{device_id}_init.lock")
+            
+            try:
+                # Create FileLock with timeout
+                lock = FileLock(lock_file, timeout=stage_init_timeout)
+                
+                # Try to acquire lock (non-blocking first, then blocking with timeout)
+                lock_acquired = False
+                retry_start = _time.time()
+                
+                while not lock_acquired:
                     try:
-                        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        # Successfully acquired lock - write PID
-                        _os.ftruncate(lock_fd, 0)  # Clear file
-                        _os.write(lock_fd, f"{_os.getpid()}\n".encode())
-                        _os.fsync(lock_fd)  # Ensure written to disk
-                        lock_acquired = True
-                        acquired_lock_fds.append(lock_fd)
-                        logger.debug("Acquired exclusive lock for device %s", device_id)
-                    except BlockingIOError:
-                        # Lock is held by another process
-                        _os.close(lock_fd)
-
-                        # Check if we've been waiting too long
-                        if _time.time() - wait_start > stage_init_timeout:
-                            logger.warning(
-                                "Timeout waiting for device %s initialization lock, proceeding anyway",
-                                device_id,
-                            )
+                        # Try non-blocking first
+                        if lock.acquire(exclusive=True, blocking=False):
+                            lock_acquired = True
+                            acquired_locks.append(lock)
+                            logger.debug("Acquired exclusive lock for device %s", device_id)
                             break
-
-                        # Wait a bit before retrying
-                        _time.sleep(0.1)
-                except OSError as e:
-                    # Other error - log and continue without lock
-                    logger.debug(
-                        "Failed to acquire lock for device %s: %s, continuing anyway",
-                        device_id,
-                        e,
-                    )
-                    try:
-                        _os.close(lock_fd)
-                    except (OSError, NameError):
+                    except OSError:
                         pass
-                    break
+                    
+                    # Check timeout
+                    if _time.time() - retry_start > stage_init_timeout:
+                        logger.warning(
+                            "Timeout waiting for device %s initialization lock, proceeding anyway",
+                            device_id,
+                        )
+                        break
+                    
+                    # Wait before retry
+                    _time.sleep(0.1)
+                    
+            except Exception as e:
+                logger.debug(
+                    "Failed to acquire lock for device %s: %s, continuing anyway",
+                    device_id,
+                    e,
+                )
 
-        lock_files = acquired_lock_fds
+        lock_files = acquired_locks
+
     except Exception as e:
         logger.debug(
             "[Stage-%s] Failed to set up sequential initialization lock: %s",
@@ -699,17 +697,18 @@ def _stage_worker(
         else:
             # Default to LLM engine
             stage_engine = OmniLLM(model=model, **engine_args)
+
     finally:
-        # Release all locks by closing file descriptors
-        # Locks are automatically released when file descriptors are closed
+        # Release all locks using FileLock.release()
+        # Locks are automatically released when FileLock objects are destroyed
         # or when process dies
-        for lock_fd in lock_files:
+        for lock in lock_files:
             try:
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                _os.close(lock_fd)
-                logger.debug("Released initialization lock (fd=%s)", lock_fd)
-            except (OSError, ValueError):
+                lock.release()
+                logger.debug("Released initialization lock (%s)", lock.lock_file_path)
+            except Exception:
                 pass
+    
     logger.debug("Engine initialized")
     # Initialize OmniConnectors if configured
     connectors: dict[tuple[str, str], OmniConnectorBase] | None = {}
@@ -1153,60 +1152,57 @@ async def _stage_worker_async(
             num_devices_to_lock,
             devices_to_lock,
         )
-
-        # Acquire exclusive locks for all devices using fcntl.flock
-        # Locks are automatically released when process dies
+ 
+        # Acquire exclusive locks for all devices using cross-platform FileLock
+        # Locks are automatically released when process dies or explicitly released
         wait_start = _time.time()
-        acquired_lock_fds = []  # Store file descriptors to keep locks alive
+        acquired_locks = []  # Store FileLock objects to keep locks alive
 
         for device_id in devices_to_lock:
-            lock_file = f"/tmp/vllm_omni_device_{device_id}_init.lock"
-            lock_acquired = False
-
-            while not lock_acquired:
-                try:
-                    # Open or create the lock file
-                    lock_fd = _os.open(lock_file, _os.O_CREAT | _os.O_RDWR, 0o644)
-
-                    # Try to acquire exclusive lock (non-blocking first)
+            # Use platform-agnostic temp directory
+            import tempfile
+            lock_dir = tempfile.gettempdir()
+            lock_file = _os.path.join(lock_dir, f"vllm_omni_device_{device_id}_init.lock")
+            
+            try:
+                # Create FileLock with timeout
+                lock = FileLock(lock_file, timeout=stage_init_timeout)
+                
+                # Try to acquire lock (non-blocking first, then blocking with timeout)
+                lock_acquired = False
+                retry_start = _time.time()
+                
+                while not lock_acquired:
                     try:
-                        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        # Successfully acquired lock - write PID
-                        _os.ftruncate(lock_fd, 0)  # Clear file
-                        _os.write(lock_fd, f"{_os.getpid()}\n".encode())
-                        _os.fsync(lock_fd)  # Ensure written to disk
-                        lock_acquired = True
-                        acquired_lock_fds.append(lock_fd)
-                        logger.debug("Acquired exclusive lock for device %s", device_id)
-                    except BlockingIOError:
-                        # Lock is held by another process
-                        _os.close(lock_fd)
-
-                        # Check if we've been waiting too long
-                        if _time.time() - wait_start > stage_init_timeout:
-                            logger.warning(
-                                "Timeout waiting for device %s initialization lock, proceeding anyway with timeout %s",
-                                device_id,
-                                stage_init_timeout,
-                            )
+                        # Try non-blocking first
+                        if lock.acquire(exclusive=True, blocking=False):
+                            lock_acquired = True
+                            acquired_locks.append(lock)
+                            logger.debug("Acquired exclusive lock for device %s", device_id)
                             break
-
-                        # Wait a bit before retrying
-                        _time.sleep(0.1)
-                except OSError as e:
-                    # Other error - log and continue without lock
-                    logger.debug(
-                        "Failed to acquire lock for device %s: %s, continuing anyway",
-                        device_id,
-                        e,
-                    )
-                    try:
-                        _os.close(lock_fd)
-                    except (OSError, NameError):
+                    except OSError:
                         pass
-                    break
+                    
+                    # Check timeout
+                    if _time.time() - retry_start > stage_init_timeout:
+                        logger.warning(
+                            "Timeout waiting for device %s initialization lock, proceeding anyway",
+                            device_id,
+                        )
+                        break
+                    
+                    # Wait before retry
+                    _time.sleep(0.1)
+                    
+            except Exception as e:
+                logger.debug(
+                    "Failed to acquire lock for device %s: %s, continuing anyway",
+                    device_id,
+                    e,
+                )
 
-        lock_files = acquired_lock_fds
+        lock_files = acquired_locks
+
     except Exception as e:
         logger.debug("Failed to set up sequential initialization lock: %s", e)
 
@@ -1252,17 +1248,18 @@ async def _stage_worker_async(
                 usage_context=usage_context,
                 engine_args=omni_engine_args,
             )
+
     finally:
-        # Release all locks by closing file descriptors
-        # Locks are automatically released when file descriptors are closed
+        # Release all locks using FileLock.release()
+        # Locks are automatically released when FileLock objects are destroyed
         # or when process dies
-        for lock_fd in lock_files:
+        for lock in lock_files:
             try:
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-                _os.close(lock_fd)
-                logger.debug("Released initialization lock (fd=%s)", lock_fd)
-            except (OSError, ValueError):
+                lock.release()
+                logger.debug("Released initialization lock (%s)", lock.lock_file_path)
+            except Exception:
                 pass
+    
     omni_stage.set_async_engine(stage_engine)
     if hasattr(omni_stage.async_engine, "log_stats") and omni_stage.async_engine.log_stats:
 
