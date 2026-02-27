@@ -93,6 +93,8 @@ class SequentialOffloader:
         # self._to_gpu(module)
 
         current_omni_platform.synchronize()
+        if current_omni_platform.is_xpu:
+            torch.xpu.empty_cache()
 
         logger.debug("Swapped: encoders -> CPU")
 
