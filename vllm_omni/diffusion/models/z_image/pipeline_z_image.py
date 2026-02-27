@@ -612,7 +612,6 @@ class ZImagePipeline(nn.Module):
                 latents = callback_outputs.pop("latents", latents)
                 prompt_embeds = callback_outputs.pop("prompt_embeds", prompt_embeds)
                 negative_prompt_embeds = callback_outputs.pop("negative_prompt_embeds", negative_prompt_embeds)
-
         if output_type == "latent":
             image = latents
         else:

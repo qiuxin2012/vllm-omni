@@ -544,6 +544,7 @@ class ZImageTransformer2DModel(CachedTransformer):
     """
 
     _repeated_blocks = ["ZImageTransformerBlock"]
+    _layerwise_offload_blocks_attr = "layers"
     packed_modules_mapping = {
         "to_qkv": ["to_q", "to_k", "to_v"],
         "w13": ["w1", "w3"],
@@ -852,6 +853,8 @@ class ZImageTransformer2DModel(CachedTransformer):
 
         # Match t_embedder output dtype to x for layerwise casting compatibility
         adaln_input = t.type_as(x)
+        # self.x_pad_token = self.x_pad_token.to(device)
+        self.x_pad_token.data = self.x_pad_token.data.to(device)
         x[torch.cat(x_inner_pad_mask)] = self.x_pad_token
         x = list(x.split(x_item_seqlens, dim=0))
         x_cos, x_sin = self.rope_embedder(torch.cat(x_pos_ids, dim=0))
@@ -875,6 +878,8 @@ class ZImageTransformer2DModel(CachedTransformer):
 
         cap_feats = torch.cat(cap_feats, dim=0)
         cap_feats = self.cap_embedder(cap_feats)
+        # self.cap_pad_token = self.cap_pad_token.to(device)
+        self.cap_pad_token.data = self.cap_pad_token.data.to('xpu')
         cap_feats[torch.cat(cap_inner_pad_mask)] = self.cap_pad_token
         cap_feats = list(cap_feats.split(cap_item_seqlens, dim=0))
         cap_cos, cap_sin = self.rope_embedder(torch.cat(cap_pos_ids, dim=0))

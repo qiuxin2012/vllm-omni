@@ -68,7 +68,7 @@ class SequentialOffloader:
 
         # Release allocator blocks when tensors leave the GPU.
         if previous_device.type != "cpu":
-            torch.cuda.empty_cache()
+            torch.xpu.empty_cache()
 
         if self.pin_memory:
             for p in module.parameters():
@@ -90,21 +90,21 @@ class SequentialOffloader:
         """Before DiT forward: offload encoders, load DiT."""
         for enc in self.encoders:
             self._to_cpu(enc)
-        self._to_gpu(module)
+        # self._to_gpu(module)
 
         current_omni_platform.synchronize()
 
-        logger.debug("Swapped: encoders -> CPU, DiT -> GPU")
+        logger.debug("Swapped: encoders -> CPU")
 
     def _encoder_pre_hook(self, module: nn.Module, args: tuple) -> None:
         """Before encoder forward: offload DiT, load encoder."""
-        for dit_mod in self.dits:
-            self._to_cpu(dit_mod)
+        # for dit_mod in self.dits:
+        #     self._to_cpu(dit_mod)
         self._to_gpu(module)
 
         current_omni_platform.synchronize()
 
-        logger.debug("Swapped: DiT -> CPU, encoder -> GPU")
+        logger.debug("Swapped: encoder -> GPU")
 
     def register(self) -> None:
         """Register forward pre-hooks on DiT and encoders."""
@@ -146,7 +146,7 @@ class LayerwiseOffloader:
         num_gpu_layers: int = 1,
     ):
         assert all(isinstance(m, nn.Module) for m in blocks), "All transformer blocks must be torch.nn.Module"
-        assert current_omni_platform.is_cuda(), "Layerwise offloading is only supported on cuda devices for now"
+        assert current_omni_platform.is_xpu(), "Layerwise offloading is only supported on xpu devices for now"
 
         self.blocks = blocks
         self.device = device
@@ -161,10 +161,10 @@ class LayerwiseOffloader:
         self._pre_hook_handles: list = []
         self._post_hook_handles: list = []
 
-        self._copy_stream = torch.cuda.Stream()
+        self._copy_stream = torch.xpu.Stream()
 
         # Per-layer synchronization primitive: set after H2D copy completes.
-        self._prefetch_done: list[torch.cuda.Event | None] = [None] * self.num_blocks
+        self._prefetch_done: list[torch.xpu.Event | None] = [None] * self.num_blocks
 
         # Simple state to avoid redundant work.
         self._resident: list[bool] = [False] * self.num_blocks
@@ -280,11 +280,12 @@ class LayerwiseOffloader:
         Pre-fetch target layer in an asynchronous way with compute - memory copy overlap,
         with non_blocking set to True.
         """
+        logger.debug(f"prefetch layers {layer_idx}")
         if layer_idx >= self.num_blocks or layer_idx < 0:
             logger.warning(f"Invalid layer id specified: {layer_idx}")
             return
 
-        self._copy_stream.wait_stream(torch.cuda.current_stream())
+        self._copy_stream.wait_stream(torch.xpu.current_stream())
 
         layers_to_fetch = [(layer_idx + i) % self.num_blocks for i in range(self.num_gpu_layers)]
 
@@ -295,10 +296,10 @@ class LayerwiseOffloader:
             layer_params = self.block_parameters[idx]
             layer_bufs = self.block_buffers[idx]
 
-            evt = torch.cuda.Event()
+            evt = torch.xpu.Event()
             gpu_weights: dict[torch.dtype, torch.Tensor] = {}
 
-            with torch.cuda.stream(self._copy_stream):
+            with torch.xpu.stream(self._copy_stream):
                 for dtype, cpu_weight in self.layer_cpu_weights[idx].items():
                     gpu_weight = torch.empty(cpu_weight.shape, dtype=dtype, device=self.device)
                     gpu_weight.copy_(cpu_weight, non_blocking=non_blocking)
@@ -327,6 +328,7 @@ class LayerwiseOffloader:
     @torch.compiler.disable
     def offload_layer(self, layer_idx: int) -> None:
         """Free GPU memory for layer by replacing tensors with empty placeholders."""
+        logger.debug(f"offload layers {layer_idx}")
         if layer_idx >= self.num_blocks or layer_idx < 0:
             logger.warning(f"Invalid layer id specified: {layer_idx}")
             return
@@ -336,7 +338,7 @@ class LayerwiseOffloader:
 
         evt = self._prefetch_done[layer_idx]
         if evt is not None:
-            torch.cuda.current_stream().wait_event(evt)
+            torch.xpu.current_stream().wait_event(evt)
 
         # free GPU residency
         for _, param in self.block_parameters[layer_idx].items():
@@ -411,19 +413,19 @@ def apply_offload_hooks(
 
     if not enable_cpu_offload and not enable_layerwise_offload:
         return
-    if enable_cpu_offload and enable_layerwise_offload:
-        # NOTE: Model-wise and layerwise cpu offloading are not supported together at this moment,
-        # consider layerwise offloading has higher priority than model-wise offloading
-        enable_cpu_offload = False
-        logger.info(
-            "Model-wise and layer-wise CPU offloading are not supported together at this moment. "
-            "Automatically disabled model-wise offloading."
-        )
+    # if enable_cpu_offload and enable_layerwise_offload:
+    #     # NOTE: Model-wise and layerwise cpu offloading are not supported together at this moment,
+    #     # consider layerwise offloading has higher priority than model-wise offloading
+    #     enable_cpu_offload = False
+    #     logger.info(
+    #         "Model-wise and layer-wise CPU offloading are not supported together at this moment. "
+    #         "Automatically disabled model-wise offloading."
+    #     )
     # For now, model-wise and layer-wise (block-wise) offloading
     # are functioning as expected when cuda device is available
-    if not current_omni_platform.is_cuda() or current_omni_platform.get_device_count() < 1:
-        logger.info("CPU Offloading requires cuda devices available. Skipping for now...")
-        return
+    # if not current_omni_platform.is_cuda() or current_omni_platform.get_device_count() < 1:
+    #     logger.info("CPU Offloading requires cuda devices available. Skipping for now...")
+    #     return
 
     # Find DiT/transformer modules
     dit_modules: list[nn.Module] = []
@@ -482,16 +484,16 @@ def apply_offload_hooks(
 
     if enable_cpu_offload:
         # Initial state: keep DiT modules on CPU (encoders typically run first)
-        for dit_mod in dit_modules:
-            dit_mod.to("cpu")
+        # for dit_mod in dit_modules:
+        #     dit_mod.to("cpu")
 
-        torch.cuda.empty_cache()
+        torch.xpu.empty_cache()
 
-        if pin_cpu_memory:
-            for dit_mod in dit_modules:
-                for p in dit_mod.parameters():
-                    if p.data.device.type == "cpu" and not p.data.is_pinned():
-                        p.data = p.data.pin_memory()
+        # if pin_cpu_memory:
+        #     for dit_mod in dit_modules:
+        #         for p in dit_mod.parameters():
+        #             if p.data.device.type == "cpu" and not p.data.is_pinned():
+        #                 p.data = p.data.pin_memory()
 
         # Register sequential offload hooks
         SequentialOffloader(dit_modules, encoders, device, pin_cpu_memory).register()
@@ -500,11 +502,12 @@ def apply_offload_hooks(
             ", ".join(dit_names),
             ", ".join(encoder_names),
         )
-    elif enable_layerwise_offload:
+    if enable_layerwise_offload:
         logger.info(f"Applying offloading hooks on {dit_names}")
 
         for i, dit_module in enumerate(dit_modules):
             logger.info(f"Applying hook on {dit_names[i]} ({dit_module.__class__.__name__})")
+            # logger.info(str(dit_module.layers))
             blocks_attr_name = LayerwiseOffloader.get_blocks_attr_name(dit_module)
             blocks = LayerwiseOffloader.get_blocks_from_dit(dit_module)
 
